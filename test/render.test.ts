@@ -514,6 +514,68 @@ describe("WelcomeRenderer", () => {
     }
   });
 
+  test("validates image inputs", async () => {
+    assert.throws(
+      () => probeImage("not bytes" as never),
+      (error: unknown) => {
+        assert.ok(error instanceof RenderError);
+        assert.equal(error.code, "INVALID_ARGUMENT");
+        return true;
+      },
+    );
+    await assert.rejects(
+      () => normalizeImage("not bytes" as never, { format: "png" }),
+      (error: unknown) => {
+        assert.ok(error instanceof RenderError);
+        assert.equal(error.code, "INVALID_ARGUMENT");
+        return true;
+      },
+    );
+  });
+
+  test("validates normalization options before calling native", async () => {
+    const cases = [
+      { maxDimension: 0 },
+      { maxPixels: 0 },
+      { maxDimension: 1.5 },
+      { quality: 0 },
+      { quality: 101 },
+      { format: "gif" },
+      { background: 1 },
+    ] as unknown as NormalizeImageOptions[];
+    for (const options of cases) {
+      await assert.rejects(
+        () => normalizeImage(backgroundPng, options),
+        (error: unknown) => {
+          assert.ok(error instanceof RenderError);
+          assert.equal(error.code, "INVALID_ARGUMENT");
+          return true;
+        },
+      );
+    }
+  });
+
+  test("accepts Uint8Array inputs", async () => {
+    const png = await renderer.renderAsync(
+      scene({
+        background: new Uint8Array(backgroundPng),
+        avatar: new Uint8Array(avatar),
+      }),
+    );
+    assert.deepEqual(pngInfo(png), { width: 900, height: 480, colorType: 2 });
+    assert.deepEqual(probeImage(new Uint8Array(backgroundPng)), {
+      width: 900,
+      height: 480,
+      format: "png",
+      orientation: 1,
+    });
+    const normalized = await normalizeImage(new Uint8Array(backgroundPng), {
+      format: "png",
+      maxDimension: 100,
+    });
+    assert.equal(normalized.format, "png");
+  });
+
   test("supports Symbol.asyncDispose via fromFiles", async () => {
     await using local = await WelcomeRenderer.fromFiles({
       regular: fontRegular,

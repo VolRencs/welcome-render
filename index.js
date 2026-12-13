@@ -16,7 +16,17 @@ try {
 
 const ERROR_CODE = /^\[(?<code>[A-Z_]+)\]\s+(?<message>.*)$/s;
 const MAX_U32 = 0xffff_ffff;
-const INTEGER_OPTIONS = ["cacheBytes", "maxDimension", "maxPixels"];
+const RENDERER_INTEGER_OPTIONS = [
+  ["cacheBytes", 0],
+  ["maxDimension", 1],
+  ["maxPixels", 1],
+];
+const NORMALIZE_INTEGER_OPTIONS = [
+  ["maxDimension", 1, MAX_U32],
+  ["maxPixels", 1, MAX_U32],
+  ["quality", 1, 100],
+];
+const NORMALIZE_FORMATS = new Set(["png", "jpeg", "jpg"]);
 const OPTIONAL_SCENE_KEYS = [
   "background",
   "backgroundKey",
@@ -32,6 +42,17 @@ const OPTIONAL_SCENE_KEYS = [
 
 function invalid(message) {
   return new RenderError("INVALID_ARGUMENT", message);
+}
+
+function isBytes(value) {
+  return value instanceof Uint8Array;
+}
+
+function integerOption(name, value, min, max = MAX_U32) {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw invalid(`${name} must be an integer between ${min} and ${max}`);
+  }
+  return value;
 }
 
 function nativeUnavailable() {
@@ -78,16 +99,39 @@ function normalizeRendererOptions(options) {
     normalized.systemFonts = options.systemFonts;
   }
 
-  for (const key of INTEGER_OPTIONS) {
+  for (const [key, min] of RENDERER_INTEGER_OPTIONS) {
     const value = options[key];
     if (value == null) continue;
-    if (!Number.isInteger(value) || value < 0 || value > MAX_U32) {
-      throw invalid(`${key} must be an integer between 0 and ${MAX_U32}`);
+    normalized[key] = integerOption(key, value, min);
+  }
+
+  return Object.keys(normalized).length === 0 ? undefined : normalized;
+}
+
+function normalizeNormalizeOptions(options) {
+  if (options == null) return undefined;
+  if (typeof options !== "object" || Array.isArray(options)) {
+    throw invalid("normalize options must be an object");
+  }
+
+  const normalized = {};
+  for (const [key, min, max] of NORMALIZE_INTEGER_OPTIONS) {
+    const value = options[key];
+    if (value == null) continue;
+    normalized[key] = integerOption(key, value, min, max);
+  }
+
+  if (options.format != null) {
+    if (typeof options.format !== "string" || !NORMALIZE_FORMATS.has(options.format)) {
+      throw invalid('format must be "png", "jpeg" or "jpg"');
     }
-    if (key !== "cacheBytes" && value === 0) {
-      throw invalid(`${key} must be at least 1`);
+    normalized.format = options.format;
+  }
+  if (options.background != null) {
+    if (typeof options.background !== "string") {
+      throw invalid("background must be a color string");
     }
-    normalized[key] = value;
+    normalized.background = options.background;
   }
 
   return Object.keys(normalized).length === 0 ? undefined : normalized;
@@ -280,6 +324,9 @@ export class WelcomeRenderer {
 
 export function probeImage(data) {
   if (!nativeProbeImage) throw nativeUnavailable();
+  if (!isBytes(data)) {
+    throw invalid("image data must be a Buffer or Uint8Array");
+  }
   try {
     return nativeProbeImage(data);
   } catch (error) {
@@ -289,8 +336,12 @@ export function probeImage(data) {
 
 export async function normalizeImage(data, options) {
   if (!nativeNormalizeImage) throw nativeUnavailable();
+  if (!isBytes(data)) {
+    throw invalid("image data must be a Buffer or Uint8Array");
+  }
+  const normalizedOptions = normalizeNormalizeOptions(options);
   try {
-    return await nativeNormalizeImage(data, options);
+    return await nativeNormalizeImage(data, normalizedOptions);
   } catch (error) {
     throw toRenderError(error);
   }

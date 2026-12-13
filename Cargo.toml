@@ -1,6 +1,6 @@
 [package]
 name = "welcome-render"
-version = "0.3.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-only"
@@ -13,10 +13,10 @@ crate-type = ["cdylib"]
 
 [dependencies]
 fontdb = "0.24.0"
-image-webp = "0.2.4"
+image-webp = "0.2.5"
 jpeg-encoder = "0.7.1"
-napi = { version = "3.16.2", features = ["napi10"] }
-napi-derive = "3.7.1"
+napi = { version = "3.17.0", features = ["napi10"] }
+napi-derive = "3.8.0"
 png = "0.18.1"
 rustybuzz = "0.20.1"
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
@@ -26,7 +26,7 @@ zune-jpeg = "0.5.15"
 zune-png = "0.5.2"
 
 [build-dependencies]
-napi-build = "2.6.0"
+napi-build = "2.7.0"
 
 [profile.release]
 codegen-units = 1

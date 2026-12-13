@@ -72,9 +72,10 @@ function summary(label: string, times: number[]) {
   };
 }
 
-const requestedRuns = Number(process.env["BENCH_RUNS"] ?? 30);
+const DEFAULT_RUNS = 50;
+const requestedRuns = Number(process.env["BENCH_RUNS"] ?? DEFAULT_RUNS);
 const runs =
-  Number.isInteger(requestedRuns) && requestedRuns > 0 ? requestedRuns : 30;
+  Number.isInteger(requestedRuns) && requestedRuns > 0 ? requestedRuns : DEFAULT_RUNS;
 
 const renderer = await WelcomeRenderer.fromFiles({
   regular,

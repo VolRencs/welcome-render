@@ -4,7 +4,7 @@
 загружает шрифты на каждый рендер: получает готовые координаты, фон, аватар и
 текст, а возвращает готовый RGB PNG или JPEG.
 
-- Rust + N-API 10, только Node.js 26+
+- Rust + N-API 10, только Node.js 26.13.1+
 - шрифты загружаются один раз при старте
 - декодированный фон и затемнение кэшируются в native
 - рендер выполняется в libuv thread pool и не блокирует event loop
@@ -16,10 +16,10 @@
 Пакет распространяется через GitHub Releases:
 
 ```bash
-pnpm add https://github.com/VolRencs/welcome-render/releases/download/v0.3.0/welcome-render-0.3.0.tgz
+pnpm add https://github.com/VolRencs/welcome-render/releases/download/v1.0.0/welcome-render-1.0.0.tgz
 ```
 
-Требования: Linux x64 с glibc и Node.js >= 26.
+Требования: Linux x64 с glibc и Node.js >= 26.13.1.
 
 ## Быстрый старт
 
@@ -84,6 +84,9 @@ const renderer = new WelcomeRenderer(
 
 ## API
 
+Все бинарные входы (`regular`, `bold`, `fallback`, `background`, `avatar`,
+`probeImage`, `normalizeImage`) принимаются как `Buffer` или `Uint8Array`.
+
 ### `WelcomeRenderer.fromFiles(options)`
 
 | Поле | Тип | По умолчанию | Описание |
@@ -130,10 +133,10 @@ const normalized = await normalizeImage(buffer, {
 | Поле | Тип | Описание |
 |---|---|---|
 | `width`, `height` | `number?` | размер canvas; по умолчанию размер фона или 900x480 |
-| `background` | `Buffer?` | PNG, JPEG или WebP; `null` — градиент |
+| `background` | `Buffer \| Uint8Array?` | PNG, JPEG или WebP; `null` — градиент |
 | `backgroundKey` | `string?` | ключ кэша; без ключа фон не кэшируется |
 | `overlay` | `{ color, opacity }?` | затемнение; по умолчанию чёрный 0.25 |
-| `avatar` | `Buffer?` | PNG/JPEG/WebP |
+| `avatar` | `Buffer \| Uint8Array?` | PNG/JPEG/WebP |
 | `avatarEllipse` | `{ cx, cy, rx, ry }?` | эллипс аватара |
 | `texts` | `TextSpec[]` | до 16 текстовых слоёв |
 | `format` | `"png" \| "jpeg" \| "jpg"` | формат выхода, по умолчанию `png` |
@@ -202,7 +205,7 @@ renderer.dispose();    // то же самое + совместимо с using
 Event loop delay во время 20 параллельных рендеров: mean ~10.2 мс при
 resolution 10 мс, то есть заметной блокировки нет.
 
-Размер release-бинарника: ~2.4 МБ. Воспроизвести:
+Размер release-бинарника: ~2.5 МБ. Воспроизвести:
 
 ```bash
 pnpm bench
@@ -212,7 +215,7 @@ BENCH_RUNS=50 pnpm bench
 ## Разработка
 
 ```bash
-rustup toolchain install 1.100.0
+rustup toolchain install 1.100.1
 pnpm install
 pnpm build        # release .node + native.js/native.d.ts
 pnpm test         # node --test, TypeScript без сборки
@@ -233,7 +236,7 @@ src/
   font.rs         fontdb, fallback-цепочки
   image.rs        PNG/JPEG/WebP декодеры и размеры
   normalize.rs    EXIF, resize, flatten, encode
-  png_encode.rs   PNG/JPEG-энкодеры и формат выхода
+  encode.rs       PNG/JPEG-энкодеры и формат выхода
   cache.rs        LRU кэш полотен
   scene.rs        внутренние структуры сцены
 index.js          публичный ESM-фасад
@@ -241,9 +244,9 @@ index.d.ts        публичные типы
 native.js         генерируется napi-rs
 ```
 
-Перед публикацией: `pnpm pack` собирает release, прогоняет тесты и typecheck,
-затем кладёт в tarball `index.js`, `index.d.ts`, `native.js`, `native.d.ts`,
-`.node`, README и лицензии.
+Перед публикацией: `pnpm pack` прогоняет fmt, clippy, Rust/JS-тесты, typecheck
+и release-сборку, затем кладёт в tarball `index.js`, `index.d.ts`, `native.js`,
+`native.d.ts`, `.node`, README и лицензии.
 
 ## Лицензия
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.0
+
+- First stable release. Public API, scene fields and error codes remain
+  compatible with 0.3.0 for valid inputs.
+- Updated `napi`, `napi-derive`, `napi-build`, `image-webp` and transitive
+  crates; Rust toolchain raised to 1.100.1.
+- Updated `@napi-rs/cli`, `@types/node`, pnpm and Node toolchain versions.
+- Added early validation for `probeImage` and `normalizeImage` inputs and
+  options; invalid values now consistently throw `INVALID_ARGUMENT`.
+- Widened binary input types to `Uint8Array` while keeping `Buffer` outputs.
+- Centralized alpha blending, cover fitting and JPEG quality handling.
+- Renamed the internal `png_encode` module to `encode`; deduplicated RGB
+  conversion.
+- Added tests for image input validation and the shared rendering helpers.
+- `pnpm pack` now runs the full check suite before packaging.
+
 ## 0.3.0
 
 - Rust toolchain and MSRV raised to 1.100; updated `napi`, `napi-derive` and

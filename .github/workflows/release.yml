@@ -19,14 +19,14 @@ jobs:
 
       - uses: pnpm/action-setup@v6.1.1
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.x
+          node-version: 26.15.0
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2.9.3

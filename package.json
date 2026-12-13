@@ -1,6 +1,6 @@
 {
   "name": "welcome-render",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Native scene compositor for GOPlay welcome images",
   "license": "GPL-3.0-only",
@@ -50,9 +50,9 @@
     "glibc"
   ],
   "engines": {
-    "node": ">=26.0.0"
+    "node": ">=26.13.1"
   },
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.29.0",
   "devEngines": {
     "runtime": {
       "name": "node",
@@ -61,7 +61,7 @@
     },
     "packageManager": {
       "name": "pnpm",
-      "version": ">=12.21.0",
+      "version": ">=12.29.0",
       "onFail": "error"
     }
   },
@@ -83,12 +83,12 @@
     "check": "pnpm fmt:check && cargo clippy --all-targets --locked -- -D warnings && pnpm typecheck",
     "check:all": "pnpm check && pnpm test:rust && pnpm build && pnpm test",
     "bench": "node bench/compare.ts",
-    "prepack": "pnpm build && pnpm test && pnpm typecheck"
+    "prepack": "pnpm check:all"
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3.10.12",
+    "@napi-rs/cli": "^3.12.0",
     "@resvg/resvg-js": "2.6.2",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "typescript": "^7.0.2"
   }
 }

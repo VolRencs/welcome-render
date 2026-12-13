@@ -1,10 +1,10 @@
 mod cache;
 mod color;
+mod encode;
 mod error;
 mod font;
 mod image;
 mod normalize;
-mod png_encode;
 mod render;
 mod scene;
 mod text;
@@ -15,12 +15,12 @@ use napi::bindgen_prelude::{AsyncTask, Buffer, Env, Task};
 use napi_derive::napi;
 
 use crate::color::ColorU8;
+use crate::encode::{OutputFormat, parse_quality};
 use crate::error::{RenderError, RenderResult};
 use crate::image::{ImageInfo, ImageLimits, probe_image as probe_image_data};
 use crate::normalize::{
     NormalizeOptions, NormalizedImage, normalize_image as normalize_image_data,
 };
-use crate::png_encode::{OutputFormat, parse_quality};
 use crate::render::{RendererInner, RendererOptions, RendererStats};
 use crate::scene::{EllipseData, OverlayData, SceneData, TextSpecData};
 
@@ -129,25 +129,25 @@ pub struct NativeScene {
     pub strict_background: Option<bool>,
 }
 
-impl NativeScene {
-    fn into_scene(self) -> SceneData {
-        SceneData {
-            width: self.width,
-            height: self.height,
-            background: self.background.map(|buffer| buffer.to_vec()),
-            background_key: self.background_key,
-            overlay: self.overlay.map(|overlay| OverlayData {
+impl From<NativeScene> for SceneData {
+    fn from(value: NativeScene) -> Self {
+        Self {
+            width: value.width,
+            height: value.height,
+            background: value.background.map(|buffer| buffer.to_vec()),
+            background_key: value.background_key,
+            overlay: value.overlay.map(|overlay| OverlayData {
                 color: overlay.color,
                 opacity: overlay.opacity as f32,
             }),
-            avatar: self.avatar.map(|buffer| buffer.to_vec()),
-            avatar_ellipse: self.avatar_ellipse.map(|ellipse| EllipseData {
+            avatar: value.avatar.map(|buffer| buffer.to_vec()),
+            avatar_ellipse: value.avatar_ellipse.map(|ellipse| EllipseData {
                 cx: ellipse.cx as f32,
                 cy: ellipse.cy as f32,
                 rx: ellipse.rx as f32,
                 ry: ellipse.ry as f32,
             }),
-            texts: self
+            texts: value
                 .texts
                 .into_iter()
                 .map(|text| TextSpecData {
@@ -159,9 +159,9 @@ impl NativeScene {
                     bold: text.weight.unwrap_or(NORMAL_TEXT_WEIGHT) >= BOLD_TEXT_WEIGHT,
                 })
                 .collect(),
-            format: self.format,
-            quality: self.quality,
-            strict_background: self.strict_background.unwrap_or(false),
+            format: value.format,
+            quality: value.quality,
+            strict_background: value.strict_background.unwrap_or(false),
         }
     }
 }
@@ -309,7 +309,7 @@ impl NativeWelcomeRenderer {
 
     #[napi]
     pub fn render(&self, scene: NativeScene) -> napi::Result<Buffer> {
-        let scene = scene.into_scene();
+        let scene = SceneData::from(scene);
         let output = guarded_render(&self.inner, &scene)?;
         Ok(Buffer::from(output))
     }
@@ -318,7 +318,7 @@ impl NativeWelcomeRenderer {
     pub fn render_async(&self, scene: NativeScene) -> AsyncTask<RenderTask> {
         AsyncTask::new(RenderTask {
             inner: Arc::clone(&self.inner),
-            scene: scene.into_scene(),
+            scene: scene.into(),
         })
     }
 

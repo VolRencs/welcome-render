@@ -2,6 +2,8 @@ use tiny_skia::Pixmap;
 
 use crate::error::{RenderError, RenderResult};
 
+pub const DEFAULT_JPEG_QUALITY: u32 = 90;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
     Png,
@@ -82,23 +84,18 @@ pub fn encode_rgb_jpeg(width: u32, height: u32, rgb: &[u8], quality: u8) -> Rend
     Ok(output)
 }
 
-/// Encodes an opaque premultiplied RGBA pixmap as an RGB PNG.
+/// Encodes an opaque premultiplied RGBA pixmap as an RGB image.
 ///
 /// The renderer always composites onto an opaque base, so the alpha channel is
-/// redundant. Dropping it makes the encoder cheaper and the file smaller.
+/// redundant. Dropping it makes the encoder cheaper and the output smaller.
 fn pixmap_to_rgb(pixmap: &Pixmap) -> Vec<u8> {
-    let data = pixmap.data();
-    let (pixels, rest) = data.as_chunks::<4>();
+    let (pixels, rest) = pixmap.data().as_chunks::<4>();
     debug_assert!(rest.is_empty(), "pixmap data must be pixel aligned");
     debug_assert!(
         pixels.iter().all(|pixel| pixel[3] == 255),
         "renderer canvas must stay opaque"
     );
-    let mut rgb = Vec::with_capacity(pixels.len() * 3);
-    for pixel in pixels {
-        rgb.extend_from_slice(&pixel[0..3]);
-    }
-    rgb
+    rgba_to_rgb(pixmap.data())
 }
 
 pub fn encode_rgb_png_pixmap(pixmap: &Pixmap) -> RenderResult<Vec<u8>> {

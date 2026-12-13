@@ -1,5 +1,13 @@
 use crate::error::{RenderError, RenderResult};
 
+/// Blends one straight-alpha channel over an opaque background channel.
+#[inline]
+pub fn blend_channel(source: u8, background: u8, alpha: u8) -> u8 {
+    let alpha = u32::from(alpha);
+    let inverse = 255 - alpha;
+    ((u32::from(source) * alpha + u32::from(background) * inverse + 127) / 255) as u8
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColorU8 {
     pub r: u8,
@@ -120,6 +128,14 @@ mod tests {
         assert!(ColorU8::parse("#gggggg").is_err());
         assert!(ColorU8::parse("#éa").is_err());
         assert!(ColorU8::parse("#aé").is_err());
+    }
+
+    #[test]
+    fn blends_channels() {
+        assert_eq!(blend_channel(255, 0, 0), 0);
+        assert_eq!(blend_channel(255, 0, 255), 255);
+        assert_eq!(blend_channel(255, 0, 128), 128);
+        assert_eq!(blend_channel(128, 255, 128), 191);
     }
 
     #[test]

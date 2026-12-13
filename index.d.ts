@@ -1,9 +1,9 @@
 /// <reference types="node" />
 
 export interface Fonts {
-  regular: Buffer;
-  bold?: Buffer | undefined;
-  fallback?: Buffer[] | undefined;
+  regular: Uint8Array;
+  bold?: Uint8Array | undefined;
+  fallback?: Uint8Array[] | undefined;
 }
 
 export interface RendererOptions {
@@ -88,14 +88,15 @@ export interface Scene {
   width?: number | undefined;
   height?: number | undefined;
   /** Encoded PNG, JPEG or WebP. */
-  background?: Buffer | null | undefined;
+  background?: Uint8Array | null | undefined;
   /** Cache key for the decoded background, e.g. `${mtime}:${size}`. */
   backgroundKey?: string | null | undefined;
   /** Default: black at 0.25 opacity. */
   overlay?: Overlay | null | undefined;
   /** Encoded PNG, JPEG or WebP. */
-  avatar?: Buffer | null | undefined;
+  avatar?: Uint8Array | null | undefined;
   avatarEllipse?: Ellipse | null | undefined;
+  /** At most 16 layers; each text is limited to 4096 characters. */
   texts: TextSpec[];
   format?: "png" | "jpeg" | "jpg" | undefined;
   quality?: number | undefined;
@@ -112,10 +113,10 @@ export interface RenderStats {
   avatarFailures: number;
 }
 
-export function probeImage(data: Buffer): ImageInfo;
+export function probeImage(data: Uint8Array): ImageInfo;
 
 export function normalizeImage(
-  data: Buffer,
+  data: Uint8Array,
   options?: NormalizeImageOptions,
 ): Promise<NormalizedImage>;
 

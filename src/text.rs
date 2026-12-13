@@ -332,6 +332,12 @@ impl TextEngine {
     }
 }
 
+impl Default for TextEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn normalize_text(text: &str) -> (String, usize) {
     let mut output = String::with_capacity(text.len());
     let mut pending_space = false;

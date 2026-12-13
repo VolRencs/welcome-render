@@ -2,6 +2,7 @@ use std::io::Cursor;
 
 use tiny_skia::{IntSize, Pixmap};
 
+use crate::color::blend_channel;
 use crate::error::{RenderError, RenderResult};
 
 const MAX_ENCODED_BYTES: usize = 64 * 1024 * 1024;
@@ -509,9 +510,9 @@ fn premultiply(rgba: &mut [u8]) {
         if alpha == 255 {
             continue;
         }
-        pixel[0] = ((u32::from(pixel[0]) * alpha + 127) / 255) as u8;
-        pixel[1] = ((u32::from(pixel[1]) * alpha + 127) / 255) as u8;
-        pixel[2] = ((u32::from(pixel[2]) * alpha + 127) / 255) as u8;
+        pixel[0] = blend_channel(pixel[0], 0, alpha as u8);
+        pixel[1] = blend_channel(pixel[1], 0, alpha as u8);
+        pixel[2] = blend_channel(pixel[2], 0, alpha as u8);
     }
 }
 

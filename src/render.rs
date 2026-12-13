@@ -6,13 +6,14 @@ use tiny_skia::{
 };
 
 use crate::cache::PixmapCache;
-use crate::color::ColorU8;
+use crate::color::{ColorU8, blend_channel};
+use crate::encode::{
+    DEFAULT_JPEG_QUALITY, OutputFormat, encode_rgb_jpeg_pixmap, encode_rgb_png_pixmap,
+    parse_quality,
+};
 use crate::error::{RenderError, RenderResult};
 use crate::font::FontStore;
 use crate::image::{DecodedImage, ImageLimits, decode_image, fit_dimensions};
-use crate::png_encode::{
-    OutputFormat, encode_rgb_jpeg_pixmap, encode_rgb_png_pixmap, parse_quality,
-};
 use crate::scene::{EllipseData, SceneData};
 use crate::text::TextEngine;
 
@@ -20,6 +21,31 @@ const DESIGN_WIDTH: u32 = 900;
 const DESIGN_HEIGHT: u32 = 480;
 const DEFAULT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TEXTS: usize = 16;
+
+/// Returns the scale and offsets for a centered cover fit.
+fn cover_transform(
+    source_width: u32,
+    source_height: u32,
+    target_width: u32,
+    target_height: u32,
+) -> (f32, f32, f32) {
+    let scale = (target_width as f32 / source_width as f32)
+        .max(target_height as f32 / source_height as f32);
+    let draw_width = source_width as f32 * scale;
+    let draw_height = source_height as f32 * scale;
+    (
+        scale,
+        (target_width as f32 - draw_width) / 2.0,
+        (target_height as f32 - draw_height) / 2.0,
+    )
+}
+
+fn bilinear_paint() -> PixmapPaint {
+    PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..Default::default()
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct RendererOptions {
@@ -235,23 +261,13 @@ impl RendererInner {
                     255,
                 ));
                 let source = background.into_pixmap()?;
-                let scale_x = width as f32 / background_width as f32;
-                let scale_y = height as f32 / background_height as f32;
-                let scale = scale_x.max(scale_y);
-                let draw_width = background_width as f32 * scale;
-                let draw_height = background_height as f32 * scale;
-                let dx = (width as f32 - draw_width) / 2.0;
-                let dy = (height as f32 - draw_height) / 2.0;
-
-                let paint = PixmapPaint {
-                    quality: FilterQuality::Bilinear,
-                    ..Default::default()
-                };
+                let (scale, dx, dy) =
+                    cover_transform(background_width, background_height, width, height);
                 canvas.draw_pixmap(
                     0,
                     0,
                     source.as_ref(),
-                    &paint,
+                    &bilinear_paint(),
                     Transform::from_row(scale, 0.0, 0.0, scale, dx, dy),
                     None,
                 );
@@ -324,21 +340,13 @@ impl RendererInner {
 
         let target_w = target_width as f32;
         let target_h = target_height as f32;
-        let scale = (target_w / image_width as f32).max(target_h / image_height as f32);
-        let draw_width = image_width as f32 * scale;
-        let draw_height = image_height as f32 * scale;
-        let dx = (target_w - draw_width) / 2.0;
-        let dy = (target_h - draw_height) / 2.0;
-
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..Default::default()
-        };
+        let (scale, dx, dy) =
+            cover_transform(image_width, image_height, target_width, target_height);
         avatar.draw_pixmap(
             0,
             0,
             source.as_ref(),
-            &paint,
+            &bilinear_paint(),
             Transform::from_row(scale, 0.0, 0.0, scale, dx, dy),
             None,
         );
@@ -354,15 +362,11 @@ impl RendererInner {
 
         let x = ellipse.cx - target_w / 2.0;
         let y = ellipse.cy - target_h / 2.0;
-        let draw_paint = PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..Default::default()
-        };
         canvas.draw_pixmap(
             0,
             0,
             avatar.as_ref(),
-            &draw_paint,
+            &bilinear_paint(),
             Transform::from_translate(x, y),
             None,
         );
@@ -417,7 +421,7 @@ fn output_format(scene: &SceneData) -> RenderResult<OutputFormat> {
 }
 
 fn output_quality(scene: &SceneData) -> RenderResult<u8> {
-    parse_quality(scene.quality.unwrap_or(90))
+    parse_quality(scene.quality.unwrap_or(DEFAULT_JPEG_QUALITY))
 }
 
 fn composite_background_exact(canvas: &mut Pixmap, background: &DecodedImage) {
@@ -443,13 +447,9 @@ fn composite_background_exact(canvas: &mut Pixmap, background: &DecodedImage) {
             target.copy_from_slice(&[base.r, base.g, base.b, 255]);
             continue;
         }
-        let inverse = 255 - alpha;
-        target[0] =
-            ((u32::from(source[0]) * alpha + u32::from(base.r) * inverse + 127) / 255) as u8;
-        target[1] =
-            ((u32::from(source[1]) * alpha + u32::from(base.g) * inverse + 127) / 255) as u8;
-        target[2] =
-            ((u32::from(source[2]) * alpha + u32::from(base.b) * inverse + 127) / 255) as u8;
+        target[0] = blend_channel(source[0], base.r, source[3]);
+        target[1] = blend_channel(source[1], base.g, source[3]);
+        target[2] = blend_channel(source[2], base.b, source[3]);
         target[3] = 255;
     }
 }
@@ -515,6 +515,13 @@ fn lerp_u8(from: u8, to: u8, t: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_transform_crops_centered() {
+        assert_eq!(cover_transform(100, 50, 200, 200), (4.0, -100.0, 0.0));
+        assert_eq!(cover_transform(50, 100, 200, 200), (4.0, 0.0, -100.0));
+        assert_eq!(cover_transform(100, 100, 200, 200), (2.0, 0.0, 0.0));
+    }
 
     #[test]
     fn gradient_row_is_opaque() {

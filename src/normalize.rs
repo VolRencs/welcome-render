@@ -1,7 +1,7 @@
-use crate::color::ColorU8;
+use crate::color::{ColorU8, blend_channel};
+use crate::encode::{OutputFormat, encode_rgb_jpeg, encode_rgb_png, rgba_to_rgb};
 use crate::error::RenderResult;
 use crate::image::{ImageLimits, decode_image_raw, fit_dimensions, orient_rgba, swaps_dimensions};
-use crate::png_encode::{OutputFormat, encode_rgb_jpeg, encode_rgb_png, rgba_to_rgb};
 
 const INPUT_MAX_DIMENSION: u32 = 16_384;
 const INPUT_MAX_PIXELS: u64 = 64 * 1024 * 1024;
@@ -103,13 +103,9 @@ fn flatten_alpha(rgba: &mut [u8], background: ColorU8) {
         if alpha == 255 {
             continue;
         }
-        let inverse = 255 - alpha;
-        pixel[0] =
-            ((u32::from(pixel[0]) * alpha + u32::from(background.r) * inverse + 127) / 255) as u8;
-        pixel[1] =
-            ((u32::from(pixel[1]) * alpha + u32::from(background.g) * inverse + 127) / 255) as u8;
-        pixel[2] =
-            ((u32::from(pixel[2]) * alpha + u32::from(background.b) * inverse + 127) / 255) as u8;
+        pixel[0] = blend_channel(pixel[0], background.r, pixel[3]);
+        pixel[1] = blend_channel(pixel[1], background.g, pixel[3]);
+        pixel[2] = blend_channel(pixel[2], background.b, pixel[3]);
         pixel[3] = 255;
     }
 }
@@ -182,5 +178,13 @@ mod tests {
         let source = vec![255_u8; 4 * 4 * 4];
         assert_eq!(resize_rgba(&source, 4, 4, 4, 4), source);
         assert_eq!(resize_rgba(&source, 4, 4, 8, 8), source);
+    }
+
+    #[test]
+    fn downscales_with_area_average() {
+        let source = vec![
+            0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+        ];
+        assert_eq!(resize_rgba(&source, 2, 2, 1, 1), vec![191, 191, 191, 255]);
     }
 }
