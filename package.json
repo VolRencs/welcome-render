@@ -1,6 +1,6 @@
 {
   "name": "welcome-render",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "Native scene compositor for GOPlay welcome images",
   "license": "GPL-3.0-only",

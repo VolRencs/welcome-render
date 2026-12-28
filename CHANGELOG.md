@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.1
+
+- Load system font files lazily on first glyph use instead of mmap-ing every
+  system font during renderer construction. Initialization with
+  `systemFonts: true` is back to ~18 ms (was ~50 ms); user-provided fonts are
+  still validated eagerly at construction.
+- Added direct `memmap2` dependency and documented it in third-party notices.
+- Removed the extra `fs::read` fallback from the mmap font loader.
+
 ## 2.0.0
 
 Breaking release with a rewritten text pipeline, automatic content-addressed

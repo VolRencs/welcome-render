@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fontdb::{Database, Family, ID, Query, Source, Stretch, Style, Weight};
@@ -102,26 +103,71 @@ fn query_system_families(db: &Database, weight: Weight) -> Vec<ID> {
     ids
 }
 
+type SharedFontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
+type FileCache = Arc<Mutex<HashMap<PathBuf, SharedFontData>>>;
+
+enum FaceSource {
+    Binary(SharedFontData),
+    File(PathBuf),
+}
+
 pub struct Face {
-    data: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    source: FaceSource,
     index: u32,
+    file_cache: FileCache,
     font: OnceLock<Option<Font>>,
 }
 
+fn load_font_file(path: &Path) -> Option<SharedFontData> {
+    let file = std::fs::File::open(path).ok()?;
+    // SAFETY: system font files are mapped read-only; like fontdb's own
+    // memmap backend we rely on system fonts not being modified in place.
+    let mmap = unsafe { memmap2::MmapOptions::new().map(&file).ok()? };
+    Some(Arc::new(mmap) as SharedFontData)
+}
+
+fn load_file_cached(path: &Path, cache: &FileCache) -> Option<SharedFontData> {
+    if let Some(data) = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(path)
+        .cloned()
+    {
+        return Some(data);
+    }
+    let data = load_font_file(path)?;
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Some(
+        cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| data.clone())
+            .clone(),
+    )
+}
+
 impl Face {
-    fn new(data: Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32) -> Self {
+    fn new(source: FaceSource, index: u32, file_cache: FileCache) -> Self {
         Self {
-            data,
+            source,
             index,
+            file_cache,
             font: OnceLock::new(),
         }
     }
 
     /// Returns the parsed Fontations font model, or `None` if the face cannot
-    /// be parsed by `skrifa`.
+    /// be loaded/parsed by `skrifa`.
     pub fn font(&self) -> Option<&Font> {
         self.font
-            .get_or_init(|| Font::new(self.data.clone(), self.index))
+            .get_or_init(|| {
+                let data = match &self.source {
+                    FaceSource::Binary(data) => data.clone(),
+                    FaceSource::File(path) => load_file_cached(path, &self.file_cache)?,
+                };
+                Font::new(data, self.index)
+            })
             .as_ref()
     }
 }
@@ -212,20 +258,20 @@ impl FontStore {
 
         let mut faces = Vec::new();
         let mut face_by_id: HashMap<ID, usize> = HashMap::new();
+        let file_cache: FileCache = Arc::new(Mutex::new(HashMap::new()));
         for id in regular_chain_ids.iter().chain(&bold_chain_ids) {
             if face_by_id.contains_key(id) {
                 continue;
             }
-            // SAFETY: system font files are mapped read-only and are not
-            // modified while the process runs. User-provided fonts use
-            // `Source::Binary`, for which this operation only clones an Arc.
-            let Some((data, index)) = (unsafe { db.make_shared_face_data(*id) }) else {
-                if user_ids.contains(id) {
-                    return Err(RenderError::font("failed to load font face data"));
-                }
+            let Some(info) = db.face(*id) else {
                 continue;
             };
-            let face = Face::new(data, index);
+            let source = match &info.source {
+                Source::Binary(data) => FaceSource::Binary(data.clone()),
+                Source::File(path) => FaceSource::File(path.clone()),
+                Source::SharedFile(_, data) => FaceSource::Binary(data.clone()),
+            };
+            let face = Face::new(source, info.index, Arc::clone(&file_cache));
             if user_ids.contains(id) && face.font().is_none() {
                 return Err(RenderError::font(
                     "failed to parse font face with Fontations",

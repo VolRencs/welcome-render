@@ -20,7 +20,7 @@
 Пакет распространяется через GitHub Releases:
 
 ```bash
-pnpm add https://github.com/VolRencs/welcome-render/releases/download/v2.0.0/welcome-render-2.0.0.tgz
+pnpm add https://github.com/VolRencs/welcome-render/releases/download/v2.0.1/welcome-render-2.0.1.tgz
 ```
 
 Требования: Linux x64 с glibc, Node.js >= 26.15.0, Rust 1.101+ только для
@@ -226,6 +226,9 @@ async-режиме добавляется планирование libuv. Baseli
 | 900×480 | ~35 мс | ~34 мс | **~18 мс** | ~23 мс | ~0.04 мс |
 | 1920×1080 PNG-фон | ~123 мс | ~122 мс | **~48 мс** | ~67 мс | ~0.03 мс |
 | 1920×1080 JPEG-фон | ~158 мс | ~157 мс | **~88 мс** | ~102 мс | ~0.07 мс |
+
+Инициализация рендерера с `systemFonts: true` — ~18 мс: системные шрифты
+маппятся лениво, при первом использовании глифа.
 
 Event loop delay во время 20 параллельных async-рендеров: mean ~10.1 мс при
 resolution 10 мс, то есть заметной блокировки нет. Размер release-бинарника:

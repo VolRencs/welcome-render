@@ -10,6 +10,7 @@ open-source components. All of them are compatible with GPL-3.0-only.
 | `tiny-skia`, `tiny-skia-path` | BSD-3-Clause |
 | `fast_image_resize` | MIT OR Apache-2.0 |
 | `fontdb`, `ttf-parser` | MIT (fontdb), MIT OR Apache-2.0 (ttf-parser, via fontdb) |
+| `memmap2` | MIT OR Apache-2.0 |
 | `harfrust` | MIT |
 | `skrifa`, `read-fonts`, `font-types` | MIT OR Apache-2.0 |
 | `unicode-bidi` | MIT OR Apache-2.0 |
