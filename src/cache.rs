@@ -1,8 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use tiny_skia::Pixmap;
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CacheStats {
     pub hits: u64,
@@ -11,14 +9,14 @@ pub struct CacheStats {
     pub entries: u64,
 }
 
-struct Entry {
-    pixmap: Arc<Pixmap>,
+struct Entry<T> {
+    value: Arc<T>,
     bytes: usize,
     stamp: u64,
 }
 
-struct Inner {
-    entries: HashMap<String, Entry>,
+struct Inner<T> {
+    entries: HashMap<String, Entry<T>>,
     order: VecDeque<(u64, String)>,
     bytes: usize,
     hits: u64,
@@ -26,7 +24,7 @@ struct Inner {
     clock: u64,
 }
 
-impl Inner {
+impl<T> Inner<T> {
     fn next_stamp(&mut self) -> u64 {
         self.clock = self.clock.wrapping_add(1);
         self.clock
@@ -73,12 +71,14 @@ impl Inner {
     }
 }
 
-pub struct PixmapCache {
-    inner: Mutex<Inner>,
+/// Byte-budgeted LRU cache shared by decoded backgrounds, avatars and
+/// encoded render results.
+pub struct LruCache<T> {
+    inner: Mutex<Inner<T>>,
     max_bytes: usize,
 }
 
-impl PixmapCache {
+impl<T> LruCache<T> {
     #[must_use]
     pub fn new(max_bytes: usize) -> Self {
         Self {
@@ -95,35 +95,28 @@ impl PixmapCache {
     }
 
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<Arc<Pixmap>> {
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<Arc<T>> {
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pixmap = inner
-            .entries
-            .get(key)
-            .map(|entry| Arc::clone(&entry.pixmap));
-        if let Some(pixmap) = pixmap {
+        let value = inner.entries.get(key).map(|entry| Arc::clone(&entry.value));
+        if let Some(value) = value {
             inner.hits += 1;
             inner.touch(key);
-            return Some(pixmap);
+            return Some(value);
         }
         inner.misses += 1;
         None
     }
 
-    #[cfg(test)]
-    pub fn insert(&self, key: String, pixmap: Pixmap) {
-        self.insert_arc(key, Arc::new(pixmap));
-    }
-
-    pub fn insert_arc(&self, key: String, pixmap: Arc<Pixmap>) {
-        if self.max_bytes == 0 {
-            return;
-        }
-        let bytes = pixmap.width() as usize * pixmap.height() as usize * 4;
-        if bytes > self.max_bytes {
+    pub fn insert(&self, key: String, value: Arc<T>, bytes: usize) {
+        if self.max_bytes == 0 || bytes > self.max_bytes {
             return;
         }
         let mut inner = self
@@ -137,7 +130,7 @@ impl PixmapCache {
         inner.entries.insert(
             key,
             Entry {
-                pixmap,
+                value,
                 bytes,
                 stamp,
             },
@@ -146,6 +139,7 @@ impl PixmapCache {
         inner.evict(self.max_bytes);
     }
 
+    /// Removes all entries and returns the number of bytes freed.
     pub fn clear(&self) -> u64 {
         let mut inner = self
             .inner
@@ -177,20 +171,17 @@ impl PixmapCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiny_skia::{Color, Pixmap};
 
-    fn pixmap() -> Pixmap {
-        let mut pixmap = Pixmap::new(4, 4).unwrap();
-        pixmap.fill(Color::BLACK);
-        pixmap
+    fn value(size: usize) -> Arc<Vec<u8>> {
+        Arc::new(vec![0; size])
     }
 
     #[test]
     fn caches_and_evicts() {
-        let cache = PixmapCache::new(64);
-        cache.insert("a".into(), pixmap());
+        let cache = LruCache::new(64);
+        cache.insert("a".into(), value(64), 64);
         assert!(cache.get("a").is_some());
-        cache.insert("b".into(), pixmap());
+        cache.insert("b".into(), value(64), 64);
         assert!(cache.get("a").is_none());
         let stats = cache.stats();
         assert_eq!(stats.entries, 1);
@@ -199,19 +190,19 @@ mod tests {
     }
 
     #[test]
-    fn ignores_oversized_pixmaps() {
-        let cache = PixmapCache::new(16);
-        cache.insert("a".into(), pixmap());
+    fn ignores_oversized_values() {
+        let cache = LruCache::new(16);
+        cache.insert("a".into(), value(17), 17);
         assert!(cache.get("a").is_none());
     }
 
     #[test]
     fn keeps_recently_used_entries() {
-        let cache = PixmapCache::new(128);
-        cache.insert("a".into(), pixmap());
-        cache.insert("b".into(), pixmap());
+        let cache = LruCache::new(128);
+        cache.insert("a".into(), value(64), 64);
+        cache.insert("b".into(), value(64), 64);
         assert!(cache.get("a").is_some());
-        cache.insert("c".into(), pixmap());
+        cache.insert("c".into(), value(64), 64);
         assert!(cache.get("a").is_some());
         assert!(cache.get("b").is_none());
         assert!(cache.get("c").is_some());
@@ -219,9 +210,9 @@ mod tests {
 
     #[test]
     fn replaces_existing_entries_without_double_counting() {
-        let cache = PixmapCache::new(128);
-        cache.insert("a".into(), pixmap());
-        cache.insert("a".into(), pixmap());
+        let cache = LruCache::new(128);
+        cache.insert("a".into(), value(64), 64);
+        cache.insert("a".into(), value(64), 64);
         let stats = cache.stats();
         assert_eq!(stats.entries, 1);
         assert_eq!(stats.bytes, 64);
@@ -229,8 +220,16 @@ mod tests {
 
     #[test]
     fn zero_budget_disables_storage() {
-        let cache = PixmapCache::new(0);
-        cache.insert("a".into(), pixmap());
+        let cache: LruCache<Vec<u8>> = LruCache::new(0);
+        cache.insert("a".into(), value(4), 4);
         assert!(cache.get("a").is_none());
+    }
+
+    #[test]
+    fn clear_reports_freed_bytes() {
+        let cache = LruCache::new(128);
+        cache.insert("a".into(), value(64), 64);
+        assert_eq!(cache.clear(), 64);
+        assert_eq!(cache.stats().entries, 0);
     }
 }

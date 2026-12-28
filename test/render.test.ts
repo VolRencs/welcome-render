@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { inflateSync } from "node:zlib";
 
 import {
   RenderError,
@@ -30,7 +32,6 @@ function scene(overrides: LooseScene = {}): Scene {
     width: 900,
     height: 480,
     background: backgroundPng,
-    backgroundKey: "fixture",
     overlay: { color: "#000000", opacity: 0.25 },
     avatar,
     avatarEllipse: { cx: 450, cy: 175, rx: 82, ry: 82 },
@@ -55,6 +56,50 @@ function pngInfo(png: Buffer) {
     height: png.readUInt32BE(20),
     colorType: png[25],
   };
+}
+
+function decodeRgbPng(png: Buffer): { width: number; height: number; pixels: Buffer } {
+  const info = pngInfo(png);
+  assert.equal(info.colorType, 2);
+  assert.equal(png[24], 8);
+  let offset = 8;
+  const idat: Buffer[] = [];
+  while (offset < png.length) {
+    const length = png.readUInt32BE(offset);
+    const type = png.subarray(offset + 4, offset + 8).toString("latin1");
+    if (type === "IDAT") idat.push(png.subarray(offset + 8, offset + 8 + length));
+    offset += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = info.width * 3;
+  const pixels = Buffer.alloc(stride * info.height);
+  const previous = Buffer.alloc(stride);
+  let source = 0;
+  for (let y = 0; y < info.height; y += 1) {
+    const filter = raw[source++];
+    const row = Buffer.from(raw.subarray(source, source + stride));
+    source += stride;
+    for (let x = 0; x < stride; x += 1) {
+      const current = row[x] ?? 0;
+      const left = x >= 3 ? (row[x - 3] ?? 0) : 0;
+      const up = previous[x] ?? 0;
+      const upperLeft = x >= 3 ? (previous[x - 3] ?? 0) : 0;
+      if (filter === 1) row[x] = (current + left) & 0xff;
+      else if (filter === 2) row[x] = (current + up) & 0xff;
+      else if (filter === 3) row[x] = (current + ((left + up) >> 1)) & 0xff;
+      else if (filter === 4) {
+        const p = left + up - upperLeft;
+        const pa = Math.abs(p - left);
+        const pb = Math.abs(p - up);
+        const pc = Math.abs(p - upperLeft);
+        const prediction = pa <= pb && pa <= pc ? left : pb <= pc ? up : upperLeft;
+        row[x] = (current + prediction) & 0xff;
+      }
+    }
+    row.copy(pixels, y * stride);
+    row.copy(previous);
+  }
+  return { width: info.width, height: info.height, pixels };
 }
 
 function jpegWithOrientation(data: Buffer, orientation: number): Buffer {
@@ -110,7 +155,6 @@ describe("WelcomeRenderer", () => {
           width: item.width,
           height: item.height,
           background: item.data,
-          backgroundKey: `${item.width}x${item.height}`,
           avatarEllipse: { cx: item.width / 2, cy: item.height / 3, rx: 50, ry: 50 },
           texts: [{ text: "Тест", x: item.width / 2, y: item.height * 0.8, size: 24, color: "#ffffff" }],
         }),
@@ -123,7 +167,7 @@ describe("WelcomeRenderer", () => {
 
   test("uses design size without a background", async () => {
     const png = await renderer.renderAsync(
-      scene({ width: undefined, height: undefined, background: undefined, backgroundKey: undefined }),
+      scene({ width: undefined, height: undefined, background: undefined }),
     );
     assert.deepEqual(pngInfo(png), { width: 900, height: 480, colorType: 2 });
   });
@@ -132,10 +176,11 @@ describe("WelcomeRenderer", () => {
     const png = await renderer.renderAsync(
       scene({
         background: null,
-        backgroundKey: null,
         overlay: null,
         avatar: null,
         avatarEllipse: null,
+        format: null,
+        strictBackground: null,
       }),
     );
     assert.equal(pngInfo(png).width, 900);
@@ -157,16 +202,69 @@ describe("WelcomeRenderer", () => {
       bold: fontBold,
       systemFonts: false,
       cacheBytes: 16 * 1024 * 1024,
+      outputCacheBytes: 0,
+      avatarCacheBytes: 0,
     });
     try {
-      await local.renderAsync(scene({ backgroundKey: "cache-test" }));
+      await local.renderAsync(scene());
       assert.equal(local.stats.cacheMisses, 1);
-      await local.renderAsync(scene({ backgroundKey: "cache-test" }));
+      assert.equal(local.stats.cacheHits, 0);
+      await local.renderAsync(scene({ texts: [{ text: "Другой текст", x: 450, y: 300, size: 30, color: "#fff" }] }));
       assert.equal(local.stats.cacheHits, 1);
       assert.ok(local.stats.cacheBytes > 0);
       const freed = local.clearCache();
       assert.ok(freed > 0);
       assert.equal(local.stats.cacheBytes, 0);
+    } finally {
+      local.dispose();
+    }
+  });
+
+  test("caches complete renders by content", async () => {
+    const local = await WelcomeRenderer.fromFiles({
+      regular: fontRegular,
+      bold: fontBold,
+      systemFonts: false,
+      cacheBytes: 0,
+      outputCacheBytes: 16 * 1024 * 1024,
+      avatarCacheBytes: 0,
+    });
+    try {
+      const first = await local.renderAsync(scene());
+      assert.equal(local.stats.outputCacheMisses, 1);
+      assert.equal(local.stats.outputCacheHits, 0);
+      const second = await local.renderAsync(scene());
+      assert.equal(local.stats.outputCacheHits, 1);
+      assert.ok(first.equals(second));
+
+      const changed = await local.renderAsync(scene({ background: backgroundJpg }));
+      assert.equal(local.stats.outputCacheMisses, 2);
+      assert.equal(first.equals(changed), false);
+
+      const changedText = await local.renderAsync(scene({ texts: [] }));
+      assert.equal(local.stats.outputCacheMisses, 3);
+      assert.equal(first.equals(changedText), false);
+    } finally {
+      local.dispose();
+    }
+  });
+
+  test("caches decoded avatar sprites", async () => {
+    const local = await WelcomeRenderer.fromFiles({
+      regular: fontRegular,
+      bold: fontBold,
+      systemFonts: false,
+      cacheBytes: 0,
+      outputCacheBytes: 0,
+      avatarCacheBytes: 16 * 1024 * 1024,
+    });
+    try {
+      await local.renderAsync(scene());
+      assert.equal(local.stats.avatarCacheMisses, 1);
+      assert.equal(local.stats.avatarCacheHits, 0);
+      await local.renderAsync(scene({ texts: [] }));
+      assert.equal(local.stats.avatarCacheHits, 1);
+      assert.ok(local.stats.avatarCacheBytes > 0);
     } finally {
       local.dispose();
     }
@@ -178,18 +276,22 @@ describe("WelcomeRenderer", () => {
       bold: fontBold,
       systemFonts: false,
       cacheBytes: 16 * 1024 * 1024,
+      outputCacheBytes: 16 * 1024 * 1024,
     });
     try {
       const broken = Buffer.from("not an image");
       const gradient = await local.renderAsync(
-        scene({ background: broken, backgroundKey: "broken-bg" }),
+        scene({ background: broken, width: undefined, height: undefined }),
       );
       assert.equal(local.stats.cacheEntries, 0);
-      await local.renderAsync(scene({ background: broken, backgroundKey: "broken-bg" }));
+      assert.equal(local.stats.outputCacheEntries, 0);
+      assert.equal(local.stats.backgroundFailures, 1);
+      await local.renderAsync(scene({ background: broken, width: undefined, height: undefined }));
       assert.equal(local.stats.cacheEntries, 0);
+      assert.equal(local.stats.backgroundFailures, 2);
 
       const valid = await local.renderAsync(
-        scene({ background: backgroundPng, backgroundKey: "broken-bg" }),
+        scene({ background: backgroundPng, width: undefined, height: undefined }),
       );
       assert.equal(local.stats.cacheEntries, 1);
       assert.equal(gradient.equals(valid), false);
@@ -208,7 +310,7 @@ describe("WelcomeRenderer", () => {
             y: 10,
             size: 12,
             color: "#fff",
-            weight: null as unknown as number,
+            weight: null,
           },
         ],
       }),
@@ -289,6 +391,18 @@ describe("WelcomeRenderer", () => {
         return true;
       },
     );
+    assert.throws(
+      () =>
+        new WelcomeRenderer(
+          { regular: Buffer.from("font") },
+          { maxDimension: 0 },
+        ),
+      (error: unknown) => {
+        assert.ok(error instanceof RenderError);
+        assert.equal(error.code, "INVALID_ARGUMENT");
+        return true;
+      },
+    );
   });
 
   test("rejects one-sided dimensions", async () => {
@@ -302,27 +416,51 @@ describe("WelcomeRenderer", () => {
     );
   });
 
-  test("rejects too many text layers", async () => {
-    const texts = Array.from({ length: 17 }, (_, index) => ({
-      text: `line ${index}`,
-      x: 10,
-      y: 10 + index,
-      size: 10,
-      color: "#ffffff",
-    }));
-    await assert.rejects(
-      () => renderer.renderAsync(scene({ texts })),
-      (error: unknown) => {
-        assert.ok(error instanceof RenderError);
-        assert.equal(error.code, "INVALID_ARGUMENT");
-        return true;
-      },
-    );
+  test("rejects invalid text and avatar arguments", async () => {
+    const cases = [
+      scene({ texts: Array.from({ length: 17 }, (_, index) => ({
+        text: `line ${index}`,
+        x: 10,
+        y: 10 + index,
+        size: 10,
+        color: "#ffffff",
+      })) }),
+      scene({ texts: [{ text: "x", x: Number.NaN, y: 10, size: 12, color: "#fff" }] }),
+      scene({ texts: [{ text: "x", x: 10, y: 10, size: 0, color: "#fff" }] }),
+      scene({ texts: [{ text: "x", x: 10, y: 10, size: 12, color: "#fff", weight: 0 }] }),
+      scene({ texts: [{ text: "x", x: 10, y: 10, size: 12, color: "#fff", weight: 1001 }] }),
+      scene({ texts: [{ text: "a".repeat(4097), x: 10, y: 10, size: 12, color: "#fff" }] }),
+      scene({ avatarEllipse: { cx: 450, cy: 175, rx: 0, ry: 10 } }),
+      scene({ format: "gif" as Scene["format"] }),
+      scene({ quality: 0 }),
+      scene({ quality: 101 }),
+    ] as Scene[];
+    for (const input of cases) {
+      await assert.rejects(
+        () => renderer.renderAsync(input),
+        (error: unknown) => {
+          assert.ok(error instanceof RenderError);
+          assert.equal(error.code, "INVALID_ARGUMENT");
+          return true;
+        },
+      );
+    }
   });
 
   test("ignores a broken avatar", async () => {
-    const png = await renderer.renderAsync(scene({ avatar: Buffer.from("not an image") }));
-    assert.equal(pngInfo(png).width, 900);
+    const local = await WelcomeRenderer.fromFiles({
+      regular: fontRegular,
+      bold: fontBold,
+      systemFonts: false,
+      outputCacheBytes: 0,
+    });
+    try {
+      const png = await local.renderAsync(scene({ avatar: Buffer.from("not an image") }));
+      assert.equal(pngInfo(png).width, 900);
+      assert.equal(local.stats.avatarFailures, 1);
+    } finally {
+      local.dispose();
+    }
   });
 
   test("falls back to a gradient for a broken background", async () => {
@@ -396,7 +534,7 @@ describe("WelcomeRenderer", () => {
       orientation: 6,
     });
     const png = await renderer.renderAsync(
-      scene({ width: undefined, height: undefined, background: jpeg, backgroundKey: "exif" }),
+      scene({ width: undefined, height: undefined, background: jpeg }),
     );
     assert.deepEqual(pngInfo(png), { width: 360, height: 640, colorType: 2 });
     const normalized = await normalizeImage(jpeg, { maxDimension: 1000, maxPixels: 1_000_000 });
@@ -420,19 +558,21 @@ describe("WelcomeRenderer", () => {
       bold: fontBold,
       systemFonts: false,
       cacheBytes: 16 * 1024 * 1024,
+      outputCacheBytes: 16 * 1024 * 1024,
     });
     try {
+      const broken = scene({ background: Buffer.from("bad"), strictBackground: true });
+      await local.renderAsync(scene({ background: Buffer.from("bad"), strictBackground: false }));
       await assert.rejects(
-        () => local.renderAsync(scene({ background: Buffer.from("bad"), backgroundKey: "bad", strictBackground: true })),
+        () => local.renderAsync(broken),
         (error: unknown) => {
           assert.ok(error instanceof RenderError);
           assert.equal(error.code, "IMAGE_DECODE");
-          assert.match(error.message, /bad/);
           return true;
         },
       );
-      assert.equal(local.stats.backgroundFailures, 1);
       assert.equal(local.stats.cacheEntries, 0);
+      assert.equal(local.stats.outputCacheEntries, 0);
     } finally {
       local.dispose();
     }
@@ -444,19 +584,55 @@ describe("WelcomeRenderer", () => {
       bold: fontBold,
       systemFonts: true,
       cacheBytes: 0,
+      outputCacheBytes: 0,
     });
     const png = await local.renderAsync(
       scene({
         avatar: null,
         avatarEllipse: null,
         texts: [
-          { text: "新しいメンバー", x: 450, y: 200, size: 36, color: "#ffffff" },
-          { text: "مرحبا بك في السيرفر", x: 450, y: 280, size: 36, color: "#ffffff" },
-          { text: "🎉 Добро пожаловать", x: 450, y: 360, size: 36, color: "#ffffff" },
+          { text: "Новый участник", x: 450, y: 200, size: 36, color: "#ffffff" },
+          { text: "新しいメンバー", x: 450, y: 280, size: 36, color: "#ffffff" },
+          { text: "مرحبا بك في السيرفر", x: 450, y: 360, size: 36, color: "#ffffff" },
         ],
       }),
     );
     assert.equal(pngInfo(png).width, 900);
+  });
+
+  test("renders colored emoji when a color emoji font is available", async (context) => {
+    const emojiFont = [
+      "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+      "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+      "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+    ].find((path) => existsSync(path));
+    if (!emojiFont) {
+      context.skip("Noto Color Emoji is not installed");
+      return;
+    }
+    using local = await WelcomeRenderer.fromFiles({
+      regular: fontRegular,
+      bold: fontBold,
+      fallback: [emojiFont],
+      systemFonts: false,
+      cacheBytes: 0,
+      outputCacheBytes: 0,
+    });
+    const png = await local.renderAsync({
+      width: 240,
+      height: 160,
+      overlay: { color: "#000000", opacity: 1 },
+      texts: [{ text: "🎉😀❤️", x: 120, y: 110, size: 64, color: "#ffffff" }],
+    });
+    const { pixels } = decodeRgbPng(png);
+    let colored = 0;
+    for (let index = 0; index < pixels.length; index += 3) {
+      const r = pixels[index] ?? 0;
+      const g = pixels[index + 1] ?? 0;
+      const b = pixels[index + 2] ?? 0;
+      if (Math.max(r, g, b) - Math.min(r, g, b) > 30) colored += 1;
+    }
+    assert.ok(colored > 500, `expected colored emoji pixels, got ${colored}`);
   });
 
   test("probes PNG and WebP images", () => {
@@ -501,7 +677,15 @@ describe("WelcomeRenderer", () => {
   });
 
   test("rejects invalid normalization options", async () => {
-    const cases = [{ quality: 0 }, { format: "gif" }] as unknown as NormalizeImageOptions[];
+    const cases = [
+      { quality: 0 },
+      { quality: 101 },
+      { format: "gif" },
+      { maxDimension: 0 },
+      { maxPixels: 0 },
+      { maxDimension: 1.5 },
+      { background: 1 },
+    ] as unknown as NormalizeImageOptions[];
     for (const options of cases) {
       await assert.rejects(
         () => normalizeImage(backgroundPng, options),
@@ -531,28 +715,6 @@ describe("WelcomeRenderer", () => {
         return true;
       },
     );
-  });
-
-  test("validates normalization options before calling native", async () => {
-    const cases = [
-      { maxDimension: 0 },
-      { maxPixels: 0 },
-      { maxDimension: 1.5 },
-      { quality: 0 },
-      { quality: 101 },
-      { format: "gif" },
-      { background: 1 },
-    ] as unknown as NormalizeImageOptions[];
-    for (const options of cases) {
-      await assert.rejects(
-        () => normalizeImage(backgroundPng, options),
-        (error: unknown) => {
-          assert.ok(error instanceof RenderError);
-          assert.equal(error.code, "INVALID_ARGUMENT");
-          return true;
-        },
-      );
-    }
   });
 
   test("accepts Uint8Array inputs", async () => {
@@ -586,17 +748,23 @@ describe("WelcomeRenderer", () => {
     assert.equal(pngInfo(png).width, 900);
   });
 
-  test("disables caching with a zero budget", async () => {
+  test("disables caching with zero budgets", async () => {
     using local = await WelcomeRenderer.fromFiles({
       regular: fontRegular,
       bold: fontBold,
       systemFonts: false,
       cacheBytes: 0,
+      outputCacheBytes: 0,
+      avatarCacheBytes: 0,
     });
-    await local.renderAsync(scene({ backgroundKey: "no-cache" }));
-    await local.renderAsync(scene({ backgroundKey: "no-cache" }));
+    await local.renderAsync(scene());
+    await local.renderAsync(scene());
     assert.equal(local.stats.cacheEntries, 0);
     assert.equal(local.stats.cacheHits, 0);
+    assert.equal(local.stats.outputCacheEntries, 0);
+    assert.equal(local.stats.outputCacheHits, 0);
+    assert.equal(local.stats.avatarCacheEntries, 0);
+    assert.equal(local.stats.avatarCacheHits, 0);
   });
 
   test("counts avatar failures", async () => {
@@ -605,6 +773,8 @@ describe("WelcomeRenderer", () => {
       bold: fontBold,
       systemFonts: false,
       cacheBytes: 0,
+      outputCacheBytes: 0,
+      avatarCacheBytes: 0,
     });
     await local.renderAsync(scene({ avatar: Buffer.from("not an image") }));
     assert.equal(local.stats.avatarFailures, 1);

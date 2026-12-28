@@ -1,3 +1,5 @@
+use napi::bindgen_prelude::Uint8Array;
+
 #[derive(Debug, Clone)]
 pub struct OverlayData {
     pub color: String,
@@ -22,14 +24,12 @@ pub struct TextSpecData {
     pub bold: bool,
 }
 
-#[derive(Debug, Clone, Default)]
 pub struct SceneData {
     pub width: Option<u32>,
     pub height: Option<u32>,
-    pub background: Option<Vec<u8>>,
-    pub background_key: Option<String>,
+    pub background: Option<Uint8Array>,
     pub overlay: Option<OverlayData>,
-    pub avatar: Option<Vec<u8>>,
+    pub avatar: Option<Uint8Array>,
     pub avatar_ellipse: Option<EllipseData>,
     pub texts: Vec<TextSpecData>,
     pub format: Option<String>,

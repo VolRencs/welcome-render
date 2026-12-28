@@ -1,8 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
-
-import { Resvg } from "@resvg/resvg-js";
 
 import { WelcomeRenderer, type Scene } from "../index.js";
 
@@ -21,36 +20,12 @@ const [background900, background1920, jpeg1920, avatar] = await Promise.all([
 const title = "Новый участник";
 const subtitle = "Добро пожаловать на сервер! · Участник #123";
 
-function dataUri(data: Buffer, mime: string) {
-  return `data:${mime};base64,${data.toString("base64")}`;
-}
-
-function resvgSvg(background: Buffer | null, backgroundMime: string, width: number, height: number) {
-  const scale = width / 900;
-  const avatarWidth = 164 * scale;
-  const avatarHeight = 164 * scale;
-  const cx = 450 * scale;
-  const cy = 175 * scale;
-  const backgroundMarkup = background
-    ? `<image href="${dataUri(background, backgroundMime)}" width="${width}" height="${height}"/>`
-    : `<defs><linearGradient id="g"><stop stop-color="#111827"/><stop offset="1" stop-color="#312e81"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/>`;
-  return `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-    <rect width="100%" height="100%" fill="#111827"/>
-    ${backgroundMarkup}
-    <rect width="100%" height="100%" fill="#000" opacity=".25"/>
-    <clipPath id="c"><ellipse cx="${cx}" cy="${cy}" rx="${avatarWidth / 2}" ry="${avatarHeight / 2}"/></clipPath>
-    <image href="${dataUri(avatar, "image/png")}" x="${cx - avatarWidth / 2}" y="${cy - avatarHeight / 2}" width="${avatarWidth}" height="${avatarHeight}" preserveAspectRatio="xMidYMid slice" clip-path="url(#c)"/>
-    <text x="${cx}" y="${315 * scale}" text-anchor="middle" fill="#f8fafc" font-family="Onest, sans-serif" font-size="${38 * scale}" font-weight="700">${title}</text>
-    <text x="${cx}" y="${360 * scale}" text-anchor="middle" fill="#e2e8f0" font-family="Onest, sans-serif" font-size="${22 * scale}">${subtitle}</text>
-  </svg>`;
-}
-
-function scene(background: Buffer | null, backgroundKey: string, width: number, height: number): Scene {
+function scene(background: Buffer | null, width: number, height: number): Scene {
   const scale = width / 900;
   return {
     width,
     height,
-    ...(background ? { background, backgroundKey } : {}),
+    ...(background ? { background } : {}),
     overlay: { color: "#000000", opacity: 0.25 },
     avatar,
     avatarEllipse: { cx: 450 * scale, cy: 175 * scale, rx: 82 * scale, ry: 82 * scale },
@@ -77,57 +52,97 @@ const requestedRuns = Number(process.env["BENCH_RUNS"] ?? DEFAULT_RUNS);
 const runs =
   Number.isInteger(requestedRuns) && requestedRuns > 0 ? requestedRuns : DEFAULT_RUNS;
 
+function runResvgBench(): Map<string, { median: number; p95: number }> {
+  const stdout = execFileSync(
+    "cargo",
+    [
+      "run",
+      "--release",
+      "--quiet",
+      "--manifest-path",
+      join(root, "bench", "resvg-bench", "Cargo.toml"),
+      "--",
+      fixtures,
+      String(runs),
+    ],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const results = new Map<string, { median: number; p95: number }>();
+  for (const line of stdout.trim().split("\n")) {
+    const [tag, name, mode, median, p95] = line.split("|");
+    if (tag === "RESULT" && name && mode) {
+      results.set(`${name}|${mode}`, { median: Number(median), p95: Number(p95) });
+    }
+  }
+  return results;
+}
+
+const resvgResults = runResvgBench();
+const resvgRow = (name: string, mode: "parse" | "tree") => {
+  const value = resvgResults.get(`${name}|${mode}`);
+  if (!value) throw new Error(`missing resvg result for ${name} ${mode}`);
+  return {
+    scenario: `resvg  ${name} (${mode === "parse" ? "parse+render" : "cached tree"})`,
+    "median ms": +value.median.toFixed(2),
+    "p95 ms": +value.p95.toFixed(2),
+  };
+};
+
 const renderer = await WelcomeRenderer.fromFiles({
   regular,
   bold,
   systemFonts: false,
   cacheBytes: 64 * 1024 * 1024,
+  outputCacheBytes: 0,
+  avatarCacheBytes: 16 * 1024 * 1024,
+});
+const cachedRenderer = await WelcomeRenderer.fromFiles({
+  regular,
+  bold,
+  systemFonts: false,
+  cacheBytes: 64 * 1024 * 1024,
+  outputCacheBytes: 16 * 1024 * 1024,
+  avatarCacheBytes: 16 * 1024 * 1024,
 });
 
-async function bench(name: string, width: number, height: number, background: Buffer | null, mime: string) {
-  const svg = resvgSvg(background, mime, width, height);
-  const sceneInput = scene(background, `${name}-${width}x${height}`, width, height);
-
-  const resvgSystem: number[] = [];
-  const resvgNoSystem: number[] = [];
-  for (let index = 0; index < runs; index += 1) {
-    const started = performance.now();
-    new Resvg(svg, { font: { fontFiles: [regular, bold] } }).render().asPng();
-    resvgSystem.push(performance.now() - started);
-
-    const optimizedStart = performance.now();
-    new Resvg(svg, {
-      font: { fontFiles: [regular, bold], loadSystemFonts: false },
-    }).render().asPng();
-    resvgNoSystem.push(performance.now() - optimizedStart);
-  }
+async function bench(name: string, width: number, height: number, background: Buffer | null) {
+  const sceneInput = scene(background, width, height);
 
   await renderer.renderAsync(sceneInput);
   const warm: number[] = [];
   const cold: number[] = [];
   for (let index = 0; index < runs; index += 1) {
     const started = performance.now();
-    await renderer.renderAsync(sceneInput);
+    renderer.render(sceneInput);
     warm.push(performance.now() - started);
 
     renderer.clearCache();
     const coldStart = performance.now();
-    await renderer.renderAsync(sceneInput);
+    renderer.render(sceneInput);
     cold.push(performance.now() - coldStart);
   }
 
+  await cachedRenderer.renderAsync(sceneInput);
+  const outputCache: number[] = [];
+  for (let index = 0; index < runs; index += 1) {
+    const started = performance.now();
+    cachedRenderer.render(sceneInput);
+    outputCache.push(performance.now() - started);
+  }
+
   return [
-    summary(`resvg  ${name} (system fonts)`, resvgSystem),
-    summary(`resvg  ${name} (no system fonts)`, resvgNoSystem),
+    resvgRow(name, "parse"),
+    resvgRow(name, "tree"),
     summary(`ours   ${name} (warm cache)`, warm),
     summary(`ours   ${name} (cold cache)`, cold),
+    summary(`ours   ${name} (output cache)`, outputCache),
   ];
 }
 
 const rows = [
-  ...(await bench("900x480", 900, 480, background900, "image/png")),
-  ...(await bench("1920x1080 png", 1920, 1080, background1920, "image/png")),
-  ...(await bench("1920x1080 jpg", 1920, 1080, jpeg1920, "image/jpeg")),
+  ...(await bench("900x480", 900, 480, background900)),
+  ...(await bench("1920x1080 png", 1920, 1080, background1920)),
+  ...(await bench("1920x1080 jpg", 1920, 1080, jpeg1920)),
 ];
 
 console.table(rows);
@@ -135,8 +150,8 @@ console.table(rows);
 const histogram = monitorEventLoopDelay({ resolution: 10 });
 histogram.enable();
 await Promise.all(
-  Array.from({ length: 20 }, (_, index) =>
-    renderer.renderAsync(scene(background1920, `event-loop-${index % 2}`, 1920, 1080)),
+  Array.from({ length: 20 }, () =>
+    renderer.renderAsync(scene(background1920, 1920, 1080)),
   ),
 );
 histogram.disable();
@@ -147,4 +162,6 @@ console.log("event loop delay (ms)", {
   max: +(histogram.max / 1e6).toFixed(2),
 });
 
+console.log("ours stats", renderer.stats, cachedRenderer.stats);
 renderer.dispose();
+cachedRenderer.dispose();

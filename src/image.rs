@@ -1,6 +1,9 @@
 use std::io::Cursor;
 
-use tiny_skia::{IntSize, Pixmap};
+use fast_image_resize::{
+    FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+    images::{Image, ImageRef},
+};
 
 use crate::color::blend_channel;
 use crate::error::{RenderError, RenderResult};
@@ -103,14 +106,6 @@ impl DecodedImage {
             height,
             rgba,
         })
-    }
-
-    pub fn into_pixmap(mut self) -> RenderResult<Pixmap> {
-        let size = IntSize::from_wh(self.width, self.height)
-            .ok_or_else(|| RenderError::internal("invalid decoded image size"))?;
-        premultiply(&mut self.rgba);
-        Pixmap::from_vec(self.rgba, size)
-            .ok_or_else(|| RenderError::internal("failed to create pixmap from decoded image"))
     }
 }
 
@@ -502,7 +497,7 @@ pub(crate) fn orient_rgba(
     (output, out_width, out_height)
 }
 
-fn premultiply(rgba: &mut [u8]) {
+pub(crate) fn premultiply(rgba: &mut [u8]) {
     let (pixels, rest) = rgba.as_chunks_mut::<4>();
     debug_assert!(rest.is_empty(), "RGBA buffer must be pixel aligned");
     for pixel in pixels {
@@ -572,6 +567,94 @@ fn luma_alpha_to_rgba(luma_alpha: Vec<u8>) -> Vec<u8> {
         out.extend_from_slice(&[luma, luma, luma, alpha]);
     }
     out
+}
+
+/// Resizes tightly packed RGBA8 pixels with SIMD-accelerated filtering.
+///
+/// When `has_alpha` is true the input is treated as straight (non-premultiplied)
+/// alpha, matching fast_image_resize's `use_alpha` pipeline.
+pub fn resize_rgba(
+    source: &[u8],
+    source_width: u32,
+    source_height: u32,
+    target_width: u32,
+    target_height: u32,
+    has_alpha: bool,
+) -> RenderResult<Vec<u8>> {
+    if source_width == target_width && source_height == target_height {
+        return Ok(source.to_vec());
+    }
+    let expected = source_width as usize * source_height as usize * 4;
+    if source.len() != expected {
+        return Err(RenderError::internal(
+            "resize source buffer has unexpected size",
+        ));
+    }
+    let source_image = ImageRef::new(source_width, source_height, source, PixelType::U8x4)
+        .map_err(|error| RenderError::internal(format!("resize source: {error}")))?;
+    let mut target = Image::new(target_width, target_height, PixelType::U8x4);
+    let options = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3))
+        .use_alpha(has_alpha);
+    let mut resizer = Resizer::new();
+    resizer
+        .resize(&source_image, &mut target, &options)
+        .map_err(|error| RenderError::internal(format!("resize: {error}")))?;
+    Ok(target.into_vec())
+}
+
+/// Resizes straight RGBA8 pixels to fill the target rectangle (center cover
+/// crop), using SIMD-accelerated convolution.
+pub fn resize_rgba_cover(
+    source: &[u8],
+    source_width: u32,
+    source_height: u32,
+    target_width: u32,
+    target_height: u32,
+    has_alpha: bool,
+) -> RenderResult<Vec<u8>> {
+    if source_width == 0 || source_height == 0 || target_width == 0 || target_height == 0 {
+        return Err(RenderError::invalid("resize dimensions must be positive"));
+    }
+    let expected = source_width as usize * source_height as usize * 4;
+    if source.len() != expected {
+        return Err(RenderError::internal(
+            "resize source buffer has unexpected size",
+        ));
+    }
+    if source_width == target_width && source_height == target_height {
+        return Ok(source.to_vec());
+    }
+    let scale = (f64::from(target_width) / f64::from(source_width))
+        .max(f64::from(target_height) / f64::from(source_height));
+    let crop_width = (f64::from(target_width) / scale).min(f64::from(source_width));
+    let crop_height = (f64::from(target_height) / scale).min(f64::from(source_height));
+    let crop_left = (f64::from(source_width) - crop_width) / 2.0;
+    let crop_top = (f64::from(source_height) - crop_height) / 2.0;
+
+    let source_image = ImageRef::new(source_width, source_height, source, PixelType::U8x4)
+        .map_err(|error| RenderError::internal(format!("resize source: {error}")))?;
+    let mut target = Image::new(target_width, target_height, PixelType::U8x4);
+    let options = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3))
+        .use_alpha(has_alpha)
+        .crop(crop_left, crop_top, crop_width, crop_height);
+    let mut resizer = Resizer::new();
+    resizer
+        .resize(&source_image, &mut target, &options)
+        .map_err(|error| RenderError::internal(format!("resize: {error}")))?;
+    Ok(target.into_vec())
+}
+
+pub(crate) fn decode_png_rgba(data: &[u8]) -> RenderResult<DecodedImage> {
+    validate_encoded(data)?;
+    decode_png(
+        data,
+        ImageLimits {
+            max_dimension: 4096,
+            max_pixels: 4096 * 4096,
+        },
+    )
 }
 
 #[cfg(test)]

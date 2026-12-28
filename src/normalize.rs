@@ -1,7 +1,9 @@
 use crate::color::{ColorU8, blend_channel};
 use crate::encode::{OutputFormat, encode_rgb_jpeg, encode_rgb_png, rgba_to_rgb};
 use crate::error::RenderResult;
-use crate::image::{ImageLimits, decode_image_raw, fit_dimensions, orient_rgba, swaps_dimensions};
+use crate::image::{
+    ImageLimits, decode_image_raw, fit_dimensions, orient_rgba, resize_rgba, swaps_dimensions,
+};
 
 const INPUT_MAX_DIMENSION: u32 = 16_384;
 const INPUT_MAX_PIXELS: u64 = 64 * 1024 * 1024;
@@ -68,13 +70,13 @@ pub fn normalize_image(data: &[u8], options: NormalizeOptions) -> RenderResult<N
 
     let mut rgba = decoded.rgba;
     flatten_alpha(&mut rgba, options.background);
-    let resized = resize_rgba(
+    let resized = resize_opaque_rgba(
         &rgba,
         original_width,
         original_height,
         resize_width,
         resize_height,
-    );
+    )?;
     drop(rgba);
     let (oriented, width, height) = orient_rgba(resized, resize_width, resize_height, orientation);
     let rgb = rgba_to_rgb(&oriented);
@@ -110,63 +112,24 @@ fn flatten_alpha(rgba: &mut [u8], background: ColorU8) {
     }
 }
 
-fn resize_rgba(
+fn resize_opaque_rgba(
     source: &[u8],
     source_width: u32,
     source_height: u32,
     target_width: u32,
     target_height: u32,
-) -> Vec<u8> {
-    if source_width == target_width && source_height == target_height {
-        return source.to_vec();
-    }
+) -> RenderResult<Vec<u8>> {
     if target_width >= source_width && target_height >= source_height {
-        return source.to_vec();
+        return Ok(source.to_vec());
     }
-
-    let source_width_usize = source_width as usize;
-    let source_height_usize = source_height as usize;
-    let target_width_usize = target_width as usize;
-    let target_height_usize = target_height as usize;
-    let mut output = vec![0_u8; target_width_usize * target_height_usize * 4];
-
-    for target_y in 0..target_height_usize {
-        let source_y0 = target_y * source_height_usize / target_height_usize;
-        let source_y1 = ((target_y + 1) * source_height_usize)
-            .div_ceil(target_height_usize)
-            .max(source_y0 + 1)
-            .min(source_height_usize);
-        for target_x in 0..target_width_usize {
-            let source_x0 = target_x * source_width_usize / target_width_usize;
-            let source_x1 = ((target_x + 1) * source_width_usize)
-                .div_ceil(target_width_usize)
-                .max(source_x0 + 1)
-                .min(source_width_usize);
-
-            let mut red = 0_u64;
-            let mut green = 0_u64;
-            let mut blue = 0_u64;
-            let mut count = 0_u64;
-            for source_y in source_y0..source_y1 {
-                let row = source_y * source_width_usize * 4;
-                for source_x in source_x0..source_x1 {
-                    let index = row + source_x * 4;
-                    red += u64::from(source[index]);
-                    green += u64::from(source[index + 1]);
-                    blue += u64::from(source[index + 2]);
-                    count += 1;
-                }
-            }
-
-            let target = (target_y * target_width_usize + target_x) * 4;
-            output[target] = ((red + count / 2) / count) as u8;
-            output[target + 1] = ((green + count / 2) / count) as u8;
-            output[target + 2] = ((blue + count / 2) / count) as u8;
-            output[target + 3] = 255;
-        }
-    }
-
-    output
+    resize_rgba(
+        source,
+        source_width,
+        source_height,
+        target_width,
+        target_height,
+        false,
+    )
 }
 
 #[cfg(test)]
@@ -176,15 +139,34 @@ mod tests {
     #[test]
     fn resizes_without_upscaling() {
         let source = vec![255_u8; 4 * 4 * 4];
-        assert_eq!(resize_rgba(&source, 4, 4, 4, 4), source);
-        assert_eq!(resize_rgba(&source, 4, 4, 8, 8), source);
+        assert_eq!(resize_opaque_rgba(&source, 4, 4, 4, 4).unwrap(), source);
+        assert_eq!(resize_opaque_rgba(&source, 4, 4, 8, 8).unwrap(), source);
     }
 
     #[test]
-    fn downscales_with_area_average() {
+    fn downscales_with_convolution() {
         let source = vec![
             0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
         ];
-        assert_eq!(resize_rgba(&source, 2, 2, 1, 1), vec![191, 191, 191, 255]);
+        let resized = resize_opaque_rgba(&source, 2, 2, 1, 1).unwrap();
+        assert_eq!(resized.len(), 4);
+        assert_eq!(resized[3], 255);
+        assert!((170..=220).contains(&resized[0]), "got {}", resized[0]);
+    }
+
+    #[test]
+    fn flattens_transparency_over_background() {
+        let mut rgba = vec![10, 20, 30, 128];
+        flatten_alpha(
+            &mut rgba,
+            ColorU8 {
+                r: 100,
+                g: 100,
+                b: 100,
+                a: 255,
+            },
+        );
+        assert_eq!(rgba[3], 255);
+        assert!(rgba[0] > 50 && rgba[0] < 70);
     }
 }

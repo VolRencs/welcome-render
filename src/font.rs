@@ -1,7 +1,8 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fontdb::{Database, Family, ID, Query, Source, Stretch, Style, Weight};
+use skrifa::Font;
 
 use crate::error::{RenderError, RenderResult};
 
@@ -34,23 +35,8 @@ fn load_faces(db: &mut Database, data: Vec<u8>, label: &str) -> RenderResult<Vec
     Ok(ids)
 }
 
-fn is_color_emoji(face: &fontdb::FaceInfo) -> bool {
-    let mut name = face.post_script_name.to_ascii_lowercase();
-    for (family, _) in &face.families {
-        name.push(' ');
-        name.push_str(&family.to_ascii_lowercase());
-    }
-    name.contains("color emoji")
-        || name.contains("color-emoji")
-        || name.contains("segoe ui emoji")
-        || name.contains("twemoji")
-        || name.contains("emojione")
-        || name.contains("joypixels")
-}
-
 fn all_system_faces(db: &Database, weight: Weight) -> Vec<ID> {
-    let mut faces: Vec<&fontdb::FaceInfo> =
-        db.faces().filter(|face| !is_color_emoji(face)).collect();
+    let mut faces: Vec<&fontdb::FaceInfo> = db.faces().collect();
     faces.sort_by_key(|face| (face.weight != weight, face.style != Style::Normal));
     faces.into_iter().map(|face| face.id).collect()
 }
@@ -89,6 +75,13 @@ fn query_system_families(db: &Database, weight: Weight) -> Vec<ID> {
         Family::Name("Noto Sans Armenian"),
         Family::Name("DejaVu Sans"),
         Family::Name("Liberation Sans"),
+        Family::Name("Noto Color Emoji"),
+        Family::Name("Apple Color Emoji"),
+        Family::Name("Segoe UI Emoji"),
+        Family::Name("Twemoji"),
+        Family::Name("Twitter Color Emoji"),
+        Family::Name("JoyPixels"),
+        Family::Name("EmojiOne Color"),
         Family::Name("Noto Emoji"),
         Family::Name("Noto Sans Symbols"),
         Family::Name("Noto Sans Symbols 2"),
@@ -109,11 +102,35 @@ fn query_system_families(db: &Database, weight: Weight) -> Vec<ID> {
     ids
 }
 
+pub struct Face {
+    data: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    index: u32,
+    font: OnceLock<Option<Font>>,
+}
+
+impl Face {
+    fn new(data: Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32) -> Self {
+        Self {
+            data,
+            index,
+            font: OnceLock::new(),
+        }
+    }
+
+    /// Returns the parsed Fontations font model, or `None` if the face cannot
+    /// be parsed by `skrifa`.
+    pub fn font(&self) -> Option<&Font> {
+        self.font
+            .get_or_init(|| Font::new(self.data.clone(), self.index))
+            .as_ref()
+    }
+}
+
 pub struct FontStore {
-    db: Database,
-    regular_chain: Vec<ID>,
-    bold_chain: Vec<ID>,
-    /// char -> index in the selected chain
+    faces: Vec<Face>,
+    regular_chain: Vec<usize>,
+    bold_chain: Vec<usize>,
+    /// char + bold -> global face index
     char_cache: Mutex<HashMap<(char, bool), usize>>,
 }
 
@@ -155,50 +172,100 @@ impl FontStore {
             (Vec::new(), Vec::new())
         };
 
-        let mut regular_chain = Vec::new();
+        let mut regular_chain_ids = Vec::new();
         for id in &regular_ids {
-            push_unique(&mut regular_chain, *id);
+            push_unique(&mut regular_chain_ids, *id);
         }
         for id in &bold_ids {
-            push_unique(&mut regular_chain, *id);
+            push_unique(&mut regular_chain_ids, *id);
         }
         for id in &fallback_ids {
-            push_unique(&mut regular_chain, *id);
+            push_unique(&mut regular_chain_ids, *id);
         }
         for id in &system_regular {
-            push_unique(&mut regular_chain, *id);
+            push_unique(&mut regular_chain_ids, *id);
         }
 
-        let mut bold_chain = Vec::new();
+        let mut bold_chain_ids = Vec::new();
         for id in &bold_ids {
-            push_unique(&mut bold_chain, *id);
+            push_unique(&mut bold_chain_ids, *id);
         }
         for id in &regular_ids {
-            push_unique(&mut bold_chain, *id);
+            push_unique(&mut bold_chain_ids, *id);
         }
         for id in &fallback_ids {
-            push_unique(&mut bold_chain, *id);
+            push_unique(&mut bold_chain_ids, *id);
         }
         for id in &system_bold {
-            push_unique(&mut bold_chain, *id);
+            push_unique(&mut bold_chain_ids, *id);
         }
         for id in &system_regular {
-            push_unique(&mut bold_chain, *id);
+            push_unique(&mut bold_chain_ids, *id);
+        }
+
+        let user_ids: Vec<ID> = regular_ids
+            .iter()
+            .chain(&bold_ids)
+            .chain(&fallback_ids)
+            .copied()
+            .collect();
+
+        let mut faces = Vec::new();
+        let mut face_by_id: HashMap<ID, usize> = HashMap::new();
+        for id in regular_chain_ids.iter().chain(&bold_chain_ids) {
+            if face_by_id.contains_key(id) {
+                continue;
+            }
+            // SAFETY: system font files are mapped read-only and are not
+            // modified while the process runs. User-provided fonts use
+            // `Source::Binary`, for which this operation only clones an Arc.
+            let Some((data, index)) = (unsafe { db.make_shared_face_data(*id) }) else {
+                if user_ids.contains(id) {
+                    return Err(RenderError::font("failed to load font face data"));
+                }
+                continue;
+            };
+            let face = Face::new(data, index);
+            if user_ids.contains(id) && face.font().is_none() {
+                return Err(RenderError::font(
+                    "failed to parse font face with Fontations",
+                ));
+            }
+            let face_index = faces.len();
+            faces.push(face);
+            face_by_id.insert(*id, face_index);
+        }
+
+        let to_indices = |ids: &[ID]| -> Vec<usize> {
+            let mut out = Vec::new();
+            for id in ids {
+                if let Some(&index) = face_by_id.get(id)
+                    && !out.contains(&index)
+                {
+                    out.push(index);
+                }
+            }
+            out
+        };
+        let regular_chain = to_indices(&regular_chain_ids);
+        let bold_chain = to_indices(&bold_chain_ids);
+        if regular_chain.is_empty() {
+            return Err(RenderError::font("regular font has no usable faces"));
         }
 
         Ok(Self {
-            db,
+            faces,
             regular_chain,
             bold_chain,
             char_cache: Mutex::new(HashMap::new()),
         })
     }
 
-    pub fn database(&self) -> &Database {
-        &self.db
+    pub fn face(&self, index: usize) -> Option<&Face> {
+        self.faces.get(index)
     }
 
-    pub fn chain(&self, bold: bool) -> &[ID] {
+    pub fn chain(&self, bold: bool) -> &[usize] {
         if bold {
             &self.bold_chain
         } else {
@@ -206,12 +273,7 @@ impl FontStore {
         }
     }
 
-    pub fn face_id(&self, chain_index: usize, bold: bool) -> ID {
-        let chain = self.chain(bold);
-        debug_assert!(chain_index < chain.len(), "font chain index out of bounds");
-        chain[chain_index]
-    }
-
+    /// Returns the global face index that should be used for `ch`.
     pub fn face_for_char(&self, ch: char, bold: bool) -> usize {
         {
             let cache = self
@@ -224,19 +286,15 @@ impl FontStore {
         }
 
         let chain = self.chain(bold);
-        let mut found = 0;
-        for (index, id) in chain.iter().enumerate() {
+        let mut found = chain.first().copied().unwrap_or(0);
+        for &face_index in chain {
             let has_glyph = self
-                .db
-                .with_face_data(*id, |data, face_index| {
-                    ttf_parser::Face::parse(data, face_index)
-                        .ok()
-                        .and_then(|face| face.glyph_index(ch))
-                        .is_some()
-                })
-                .unwrap_or(false);
+                .faces
+                .get(face_index)
+                .and_then(Face::font)
+                .is_some_and(|font| font.charmap().map_unicode(ch).is_some());
             if has_glyph {
-                found = index;
+                found = face_index;
                 break;
             }
         }
